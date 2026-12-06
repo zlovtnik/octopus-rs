@@ -267,16 +267,18 @@ async fn ingest(
             batch_id,
         }
     } else {
-        let existed: bool = tx
-            .query(
-                "SELECT EXISTS(SELECT 1 FROM sync_events WHERE stream_name=$1 AND dedupe_key=$2)",
-                &[&stream, &key],
-            )
-            .await?[0]
-            .get(0);
         let status = if create_batch { "batched" } else { "completed" };
-        tx.execute("INSERT INTO sync_events (dedupe_key,stream_name,observed_at,payload_ref,payload,payload_sha256,status,attempt_count,last_error,producer,event_kind,created_at,updated_at) VALUES ($1,$2,CAST($3 AS text)::timestamptz,$4,CAST($5 AS text)::jsonb,$6,$7,1,NULL,'ssl-proxy',$8,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) ON CONFLICT(dedupe_key,stream_name) DO UPDATE SET dedupe_key=sync_events.dedupe_key",
-            &[&key,&stream,&source.observed_at(),&source.payload_ref(),&record.payload_json(),&record.event_payload_sha256(),&status,&event_kind]).await?;
+        // WHERE FALSE locks a conflicting row through hash validation and hydration,
+        // but leaves it untouched. Only the inserting delivery affects a row.
+        let inserted = tx.execute(
+            "INSERT INTO sync_events (dedupe_key,stream_name,observed_at,payload_ref,payload,payload_sha256,
+                                      status,attempt_count,last_error,producer,event_kind,created_at,updated_at)
+             VALUES ($1,$2,CAST($3 AS text)::timestamptz,$4,CAST($5 AS text)::jsonb,$6,
+                     $7,1,NULL,'ssl-proxy',$8,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+             ON CONFLICT(dedupe_key,stream_name) DO UPDATE SET dedupe_key=EXCLUDED.dedupe_key WHERE FALSE",
+            &[&key, &stream, &source.observed_at(), &source.payload_ref(), &record.payload_json(),
+              &record.event_payload_sha256(), &status, &event_kind],
+        ).await?;
         let stored_hash: Option<String> = tx.query("SELECT payload_sha256 FROM sync_events WHERE stream_name=$1 AND dedupe_key=$2 FOR UPDATE", &[&stream,&key]).await?[0].get(0);
         if stored_hash
             .as_deref()
@@ -293,10 +295,10 @@ async fn ingest(
         if create_batch {
             ensure_batch(tx, record, &job_id, &batch_id).await?;
         }
-        let disposition = if existed {
-            IngestionDisposition::Deduplicated
-        } else {
+        let disposition = if inserted == 1 {
             IngestionDisposition::Processed
+        } else {
+            IngestionDisposition::Deduplicated
         };
         persisted_decision(tx, stream, key, job_id, batch_id, disposition).await?
     };

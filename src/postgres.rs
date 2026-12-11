@@ -20,6 +20,7 @@ pub const REQUIRED_TABLES: &[&str] = &[
     "proxy_events",
     "proxy_blocked_host_rollups",
     "proxy_payload_audit",
+    "proxy_preparation_dirty",
     "wireless_sensors",
     "wireless_audit_frames",
     "wireless_bandwidth_windows",
@@ -30,7 +31,14 @@ pub const REQUIRED_TABLES: &[&str] = &[
 pub const REQUIRED_COLUMN_TYPES: &[(&str, &str, &str)] = &[
     ("sync_events", "payload_ref", "text"),
     ("sync_batches", "payload_ref", "text"),
+    ("proxy_events", "evidence", "jsonb"),
+    ("proxy_events", "observation_revision", "bigint"),
     ("proxy_events", "source_conflicts", "jsonb"),
+    (
+        "proxy_blocked_host_rollups",
+        "last_event_id",
+        "character varying",
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,11 +246,7 @@ fn connection_config(
         .user(&config.user)
         .password(&config.password)
         .application_name("octopus")
-        .connect_timeout(Duration::from_millis(config.connection_timeout_ms as u64))
-        .options(format!(
-            "-c timezone=UTC -c search_path=octopus_core,atheros_search -c statement_timeout={}",
-            i64::from(config.statement_timeout_secs) * 1000
-        ));
+        .connect_timeout(Duration::from_millis(config.connection_timeout_ms as u64));
     let mut tls = SslConnector::builder(SslMethod::tls()).map_err(|_| PgError::Tls)?;
     if config.ssl_mode == "disable" {
         pg.ssl_mode(SslMode::Disable);
@@ -356,6 +360,8 @@ impl PgRuntime {
         transaction
             .command(if worker { "BEGIN" } else { "BEGIN READ ONLY" })
             .await?;
+        // Apply these settings inside the transaction so PgBouncer can pool
+        // connections without receiving unsupported startup parameters.
         transaction.command(&format!("SET LOCAL search_path TO octopus_core, atheros_search; SET LOCAL TIME ZONE 'UTC'; SET LOCAL statement_timeout = {}", self.statement_timeout_ms)).await?;
         Ok(transaction)
     }
@@ -610,10 +616,7 @@ mod tests {
         config.ssl_mode = "disable".into();
         let (pg, _) = connection_config(&config).unwrap();
         assert_eq!(pg.get_ssl_mode(), SslMode::Disable);
-        assert!(pg
-            .get_options()
-            .unwrap()
-            .contains("statement_timeout=30000"));
+        assert_eq!(pg.get_options(), None);
         config.healthcheck_reserve = config.pool_size;
         assert!(connection_config(&config).is_err());
         config.healthcheck_reserve = 2;

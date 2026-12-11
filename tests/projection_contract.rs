@@ -204,7 +204,7 @@ fn radio_contexts_are_bounded_and_never_attribute_receiver_signal() {
     assert_eq!(radio["2412/1"]["mean_dbm"], -50.0);
     event.transmitter_mac = None;
     assert_eq!(wireless::add_radio(radio.clone(), &event), radio);
-    let sample = RadioSamples::default().add(-50).add(-70);
+    let sample = RadioSamples::default().with_sample(-50).with_sample(-70);
     assert_eq!(sample.mean(), -60.0);
     assert!((sample.stddev() - 200.0_f64.sqrt()).abs() < 1e-10);
 }

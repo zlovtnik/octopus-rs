@@ -318,13 +318,15 @@ async fn five_consumers_use_real_redpanda_and_commit_only_after_postgres_or_dlq(
         return;
     };
     let broker = Broker::start().await;
-    let mut cfg = AppConfig::default();
-    cfg.kafka = KafkaCfg {
-        bootstrap_servers: broker.bootstrap.clone(),
-        topic_replication_factor: 1,
-        topic_partitions: 1,
-        locked_batch_window_ms: 20,
-        ..KafkaCfg::default()
+    let mut cfg = AppConfig {
+        kafka: KafkaCfg {
+            bootstrap_servers: broker.bootstrap.clone(),
+            topic_replication_factor: 1,
+            topic_partitions: 1,
+            locked_batch_window_ms: 20,
+            ..KafkaCfg::default()
+        },
+        ..AppConfig::default()
     };
     cfg.wireless.projection.mode = "projected".into();
     cfg.runtime.consumers_enabled = true;

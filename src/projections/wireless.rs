@@ -109,7 +109,7 @@ pub struct RadioSamples {
     pub squares: f64,
 }
 impl RadioSamples {
-    pub fn add(self, rssi: i32) -> Self {
+    pub fn with_sample(self, rssi: i32) -> Self {
         let rssi = f64::from(rssi);
         Self {
             count: self.count + 1,
@@ -396,7 +396,7 @@ pub fn add_radio(mut value: Value, e: &WirelessObservation) -> Value {
         sum: old["sum"].as_f64().unwrap_or(0.0),
         squares: old["squares"].as_f64().unwrap_or(0.0),
     }
-    .add(rssi);
+    .with_sample(rssi);
     let first = old["first_seen"]
         .as_str()
         .and_then(|s| s.parse::<DateTime<Utc>>().ok())

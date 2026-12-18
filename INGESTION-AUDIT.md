@@ -28,13 +28,14 @@ preserve UTF-16 consumer-contract hashing, UTF-8 stable UUID identity, raw paylo
 hashes, disabled defaults, secret handling, consumer union and ownership rules.
 Successful pure-library checks cannot establish durable intake or DQ parity.
 
-## Local native activation
+## Local development
 
 | Status | Runtime path |
 | --- | --- |
 | Active in [local Compose](../../docker-compose.yaml) | Scan, load and result consumers, job planner, backlog recovery, load dispatch and outbox publisher. Consumer selection also starts wireless heartbeat ingestion. |
 | Opt-in | Wireless audit projection subscribes in `shadow` and `projected` modes. In the local `legacy` mode the selected workload waits for shutdown. `projected` filters the companion wireless scan requests. DQ starts independently with report receipts, quarantine and retention when enabled. Public stats opt in to the HTTP views and peaks refresh. |
-| Implemented outside native workload assembly | Payload archive, its retention worker and several scheduled graph, inventory and search projection methods have fixture callers. DQ also uses the MinIO client and identity projection helpers. |
+| Opt-in device inventory | Select `wireless-frame-normalizer` and `wireless-inventory-projector` alongside `sync-load-consumer`. In `shadow` mode, the normalizer reads retained companion events and the inventory projector updates Octopus devices, wireless clients, and Search devices. The normalizer skips work in `projected` mode. |
+| Implemented outside native workload assembly | Payload archive, its retention worker and several scheduled graph and search projection methods have fixture callers. DQ also uses the MinIO client and identity projection helpers. |
 | Search-owned | Embedding execution and embedding lease recovery belong to Atheros Search. Octopus maintains its search documents and can enqueue embedding jobs. |
 
 ## Follow a sync record

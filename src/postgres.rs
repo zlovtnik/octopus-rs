@@ -39,6 +39,13 @@ pub const REQUIRED_COLUMN_TYPES: &[(&str, &str, &str)] = &[
         "last_event_id",
         "character varying",
     ),
+    ("proxy_preparation_dirty", "event_id", "character varying"),
+    ("proxy_preparation_dirty", "source_revision", "bigint"),
+    (
+        "proxy_preparation_dirty",
+        "updated_at",
+        "timestamp with time zone",
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -392,7 +399,23 @@ impl PgRuntime {
             applied_checksum: row.get(3),
             ready: row.get(4),
         });
-        let errors = schema_problems(&tables, &columns, readiness.as_ref(), manifest);
+        let mut errors = schema_problems(&tables, &columns, readiness.as_ref(), manifest);
+        // Check nextval privileges without advancing the sequence on each readiness probe.
+        let sequence = transaction
+            .query(
+                "SELECT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_class AS c
+                    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+                    WHERE n.nspname = 'octopus_core' AND c.relname = 'proxy_events_observation_revision_seq'
+                      AND c.relkind = 'S' AND has_schema_privilege(n.oid, 'USAGE')
+                      AND has_sequence_privilege(c.oid, 'USAGE, UPDATE')
+                )",
+                &[],
+            )
+            .await?;
+        if !sequence[0].get::<_, bool>(0) {
+            errors.push("missing or inaccessible sequence octopus_core.proxy_events_observation_revision_seq".into());
+        }
         transaction.commit().await?;
         if errors.is_empty() {
             Ok(())

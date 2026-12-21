@@ -1,5 +1,7 @@
+mod support;
+
 use octopus::postgres::{
-    is_retryable_sqlstate, schema_problems, PostgresErrorClass, SchemaReadiness,
+    is_retryable_sqlstate, schema_problems, PgError, PostgresErrorClass, SchemaReadiness,
     REQUIRED_COLUMN_TYPES, REQUIRED_TABLES,
 };
 use std::collections::BTreeMap;
@@ -66,6 +68,41 @@ fn canonical_preflight_requires_all_tables_types_and_executor_proof() {
         schema_problems(&tables, &columns, Some(&invalid), &"a".repeat(64)).len(),
         4
     );
+}
+
+#[tokio::test]
+async fn preflight_rejects_proxy_schema_drift_with_matching_readiness() {
+    let Some(fixture) = support::Fixture::start().await else {
+        return;
+    };
+    let mut tx = fixture.runtime.begin_worker().await.unwrap();
+    let checksum: String = tx
+        .query(
+            "SELECT applied_checksum FROM octopus_core.schema_readiness WHERE domain = 'octopus_core'",
+            &[],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    tx.commit().await.unwrap();
+
+    fixture.admin(
+        "ALTER TABLE octopus_core.proxy_preparation_dirty RENAME COLUMN source_revision TO old_revision;
+         REVOKE USAGE, UPDATE ON SEQUENCE octopus_core.proxy_events_observation_revision_seq FROM octopus_runtime",
+    );
+    let Err(PgError::Preflight(errors)) = fixture.runtime.validate_schema(&checksum).await else {
+        panic!("preflight accepted proxy schema drift");
+    };
+    assert!(errors.contains("proxy_preparation_dirty.source_revision"));
+    assert!(errors.contains("sequence octopus_core.proxy_events_observation_revision_seq"));
+
+    fixture.admin(
+        "ALTER SEQUENCE octopus_core.proxy_events_observation_revision_seq RENAME TO old_revision_seq",
+    );
+    assert!(matches!(
+        fixture.runtime.validate_schema(&checksum).await,
+        Err(PgError::Preflight(errors)) if errors.contains("sequence octopus_core.proxy_events_observation_revision_seq")
+    ));
 }
 
 #[test]

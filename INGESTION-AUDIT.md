@@ -20,7 +20,9 @@ The [PostgreSQL base](src/postgres.rs), [raw intake](src/ingestion.rs),
 The [entrypoint](src/main.rs) and [application startup](src/application/mod.rs)
 build with the [broker-drain workload assembly](src/application/workloads.rs).
 The assembly connects the five consumer lanes, job planner, backlog recovery,
-load dispatch and outbox publisher. Other processor selections fail validation.
+load dispatch, outbox publisher, and the opt-in `wireless-frame-normalizer` and
+`wireless-inventory-projector` workloads. Startup validates native workload
+availability and processor dependencies.
 
 Configuration binds defaults, environment values, HOCON file settings and
 explicit `-D` property overrides in increasing precedence. Per-slice tests must
@@ -34,9 +36,39 @@ Successful pure-library checks cannot establish durable intake or DQ parity.
 | --- | --- |
 | Active in [local Compose](../../docker-compose.yaml) | Scan, load and result consumers, job planner, backlog recovery, load dispatch and outbox publisher. Consumer selection also starts wireless heartbeat ingestion. |
 | Opt-in | Wireless audit projection subscribes in `shadow` and `projected` modes. In the local `legacy` mode the selected workload waits for shutdown. `projected` filters the companion wireless scan requests. DQ starts independently with report receipts, quarantine and retention when enabled. Public stats opt in to the HTTP views and peaks refresh. |
-| Opt-in device inventory | Select `wireless-frame-normalizer` and `wireless-inventory-projector` alongside `sync-load-consumer`. In `shadow` mode, the normalizer reads retained companion events and the inventory projector updates Octopus devices, wireless clients, and Search devices. The normalizer skips work in `projected` mode. |
+| Opt-in device inventory | Add `wireless-frame-normalizer` and `wireless-inventory-projector` to an existing complete sync profile. For a custom selection, enable consumers and include the full required processor set, including `sync-scan-ingestion`, `sync-load-consumer`, `sync-result-consumer`, and all catalog dependencies. In `shadow` mode, the normalizer reads retained companion events and the inventory projector updates Octopus devices, wireless clients, and Search devices. The normalizer skips work in `projected` mode. See [device inventory evidence](#device-inventory-evidence). |
 | Implemented outside native workload assembly | Payload archive, its retention worker and several scheduled graph and search projection methods have fixture callers. DQ also uses the MinIO client and identity projection helpers. |
 | Search-owned | Embedding execution and embedding lease recovery belong to Atheros Search. Octopus maintains its search documents and can enqueue embedding jobs. |
+
+### Device inventory evidence
+
+[Workload assembly](src/application/workloads.rs) runs the [normalizer and
+projector](src/projections/maintained.rs) using [normalization SQL](src/projections/maintained/normalization_sql.rs)
+and [inventory SQL](src/projections/maintained/inventory_sql.rs).
+[Inventory contract tests](tests/inventory_review_contract.rs) cover normalization
+before source-backed projection, late enrichment without duplicate counts,
+overlapping batches, stable claims across upserts, and Search mirroring.
+[Projection contract tests](tests/projection_contract.rs) exercise the scheduled
+queries with canonical grants, including retained-frame normalization and replay.
+
+From `services/octopus-rs`, with Docker fixtures required:
+
+```sh
+OCTOPUS_REQUIRE_DOCKER=true cargo test --locked --offline --test postgres_contract --test inventory_review_contract --test projection_contract -- --test-threads=1
+```
+
+Inventory contract output reported `4 passed; 0 failed`. PostgreSQL preflight
+reported `3 passed; 0 failed`. The broader projection suite reported
+`4 passed; 2 failed`. The scheduled projection test passed its inventory
+assertions before failing in behavior projection on a PostgreSQL numeric
+parameter type mismatch. The other failure was in proxy authority normalization.
+
+Native inventory claims inputs before updating devices and clients in one
+transaction and prioritizes those claims when mirroring Search devices.
+The [Scala implementation](../octopus/src/main/scala/com/sslproxy/coordinator/postgres/sql/WirelessProcessorSql.scala)
+records projection markers after the upserts and mirrors Search devices in
+last-seen order. Representative-scale production backfill was not tested, and
+full runtime parity remains unverified. G2 through G5 remain open.
 
 ## Follow a sync record
 

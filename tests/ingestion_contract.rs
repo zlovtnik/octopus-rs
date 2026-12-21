@@ -148,6 +148,79 @@ async fn later_delivery_creates_first_batch_for_newly_enabled_stream() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn concurrent_deliveries_record_only_one_processed_receipt() {
+    let Some(fixture) = Fixture::start().await else {
+        return;
+    };
+    let runtime = &fixture.runtime;
+    let store = IngestionStore::new(runtime.clone());
+    let event = record("proxy.events", "concurrent", "{}", "2026-11-01T00:00:00Z");
+    let first = metadata(&event, 10);
+    let second = metadata(&event, 11);
+
+    // Allow both readers to see the empty table, then release both INSERTs together.
+    let mut gate = runtime.begin_worker().await.unwrap();
+    gate.execute("LOCK TABLE sync_events IN SHARE MODE", &[])
+        .await
+        .unwrap();
+    let release = async {
+        use std::time::Duration;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let rows = gate
+                    .query(
+                        "SELECT count(*) FROM pg_locks WHERE relation='sync_events'::regclass
+                       AND mode='RowExclusiveLock' AND NOT granted",
+                        &[],
+                    )
+                    .await
+                    .unwrap();
+                if rows[0].get::<_, i64>(0) == 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both deliveries must reach the event insert");
+        gate.commit().await.unwrap();
+    };
+    let (first_result, second_result, ()) = tokio::join!(
+        store.record_scan_request_with_evidence(&event, &first),
+        store.record_scan_request_with_evidence(&event, &second),
+        release,
+    );
+    let first_result = first_result.unwrap();
+    let second_result = second_result.unwrap();
+    let dispositions = [first_result.disposition, second_result.disposition];
+    assert!(dispositions.contains(&IngestionDisposition::Processed));
+    assert!(dispositions.contains(&IngestionDisposition::Deduplicated));
+    assert_eq!(first_result.job_id, second_result.job_id);
+    assert_eq!(first_result.batch_id, second_result.batch_id);
+    for table in ["sync_events", "sync_jobs", "sync_batches"] {
+        assert_eq!(count(runtime, table).await, 1, "{table}");
+    }
+    let mut tx = runtime.begin_worker().await.unwrap();
+    let receipts = tx
+        .query(
+            "SELECT record_offset,disposition FROM ingestion_evidence
+         WHERE group_id=$1 AND topic=$2 AND partition_id=$3 ORDER BY record_offset",
+            &[&first.consumer_group, &first.topic, &first.partition],
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipts.len(), 2);
+    for (receipt, (coordinate, disposition)) in receipts
+        .iter()
+        .zip([(&first, dispositions[0]), (&second, dispositions[1])])
+    {
+        assert_eq!(receipt.get::<_, i64>(0), coordinate.offset);
+        assert_eq!(receipt.get::<_, String>(1), disposition.database_value());
+    }
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn canonical_intake_is_atomic_replay_safe_and_monotonic() {
     let Some(fixture) = Fixture::start().await else {
         return;

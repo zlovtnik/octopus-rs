@@ -52,8 +52,10 @@ offset across native restart and Scala rollback.
 The fixture connects directly to PostgreSQL with verified TLS. It samples CPU
 and memory for one scan record per phase. PgBouncer, archive/DQ dependencies,
 other consumer lanes and resource sizing under representative traffic require
-separate evidence. Review the [promotion diff](../../scripts/octopus_rehearse_promotion.py)
-only after image, parity, rollback and resource checks pass.
+separate evidence. The native client sets the schema search path, time zone and
+statement timeout inside each transaction so production PgBouncer can accept
+its connections. Follow the [production runbook](../../docs/runbook.md#octopus-rust-production-cutover)
+for schema readiness, promotion and database-write verification.
 
 ## Validate the scaffold
 
@@ -232,4 +234,4 @@ Clippy, 62 native tests (with required PostgreSQL Docker tests and the librdkafk
 mock restart test), and a locked release library build. The mock broker is not
 Redpanda parity evidence. The CI Docker CLI package installs on Bookworm; host
 networking requires a Linux CI daemon and was not validated by this Docker
-Desktop setup. No native runtime executable, image or cutover is claimed.
+Desktop setup. These results predate the native runtime described above.
